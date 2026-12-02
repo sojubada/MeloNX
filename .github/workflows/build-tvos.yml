@@ -2,7 +2,7 @@ name: Build tvOS (.tipa)
 
 # MeloNX for tvOS (tvOS 16, TrollStore).
 #
-#   deps  ─┐   MoltenVK 1.4.0 / SDL3 (e4f75ba) / FFmpeg for appletvos   (cached)
+#   deps  ─┐   MoltenVK 1.4.2 / SDL3 (e4f75ba) / FFmpeg for appletvos   (cached)
 #   core  ─┼─▶ app   Ryujinx.Library NativeAOT tvos-arm64                 (cached)
 #          ┘         XcodeGen + xcodebuild + ldid → MeloNX.tipa
 #
@@ -70,12 +70,13 @@ jobs:
 
       - name: MoltenVK
         if: steps.cache.outputs.cache-hit != 'true'
+        # No silent fallback to an older MoltenVK: 1.4.2 carries the occlusion-query
+        # GPU-fault fix (Mario course clear) and the patches in build-deps.sh are
+        # written against its unified feature table. A failure here must stop the build.
         run: |
-          if ! ./tvos/scripts/build-deps.sh moltenvk; then
-            echo "::warning::MoltenVK v1.4.0 failed with this Xcode; falling back to v1.3.0"
-            rm -rf tvos/deps/src/MoltenVK
-            MOLTENVK_TAG=v1.3.0 ./tvos/scripts/build-deps.sh moltenvk
-          fi
+          ./tvos/scripts/build-deps.sh moltenvk
+          git -C tvos/deps/src/MoltenVK describe --tags --always > tvos/deps/out/moltenvk.version
+          echo "MoltenVK $(cat tvos/deps/out/moltenvk.version)"
 
       - name: SDL3
         if: steps.cache.outputs.cache-hit != 'true'
@@ -98,6 +99,10 @@ jobs:
         run: |
           set -e
           ls -la tvos/deps/out/tvos
+          echo "MoltenVK: $(cat tvos/deps/out/moltenvk.version 2>/dev/null || echo 'cached before version file (build-deps.sh default v1.4.2)')"
+          if grep -q '^v1\.3' tvos/deps/out/moltenvk.version 2>/dev/null; then
+            echo "::error::cached MoltenVK is v1.3.x (no occlusion-query fix); rerun with rebuild_deps"; exit 1
+          fi
           for f in SDL3.xcframework libMoltenVK.dylib; do
             [ -e "tvos/deps/out/tvos/$f" ] || { echo "::error::missing $f"; exit 1; }
           done

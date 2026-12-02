@@ -47,7 +47,9 @@ final class TVAppDelegate: UIResponder, UIApplicationDelegate {
         window.makeKeyAndVisible()
         self.window = window
         TVMenuMusic.shared.start()
-        TVLog.write("launch complete")
+        // In-game movies (Nvdec) need FFmpeg, which the build may leave out.
+        let fw = (Bundle.main.privateFrameworksPath ?? "") + "/libavcodec.dylib"
+        TVLog.write("launch complete; video decoder (FFmpeg) \(FileManager.default.fileExists(atPath: fw) ? "present" : "missing — in-game movies may be black")")
         return true
     }
 
