@@ -59,6 +59,10 @@ final class TVControllers: ObservableObject {
 
         let gone = gamepads.filter { pad in !connected.contains(where: { $0 === pad.nativeController }) }
         for pad in gone {
+            // cleanup() only drops the handlers; without this the core keeps the pad
+            // as a connected player.
+            Ryujinx.detachGamepad(pad.pointer)
+            attachedIndexes[ObjectIdentifier(pad)] = nil
             pad.cleanup()
         }
 
@@ -75,7 +79,33 @@ final class TVControllers: ObservableObject {
         TVLog.write("controllers: \(GCController.controllers().map { "\($0.vendorName ?? "?")\($0.extendedGamepad != nil ? "[ext]" : "")" }.joined(separator: ", "))")
 
         if TVEmulator.shared.isRunning {
-            attachAll()
+            attachNew()
+        }
+    }
+
+    /// Attach only pads the core does not have yet, keeping the players already in
+    /// the game on their slots. Re-attaching everything made the running game see
+    /// every player disconnect and reconnect, which in Animal Crossing drops the
+    /// second resident and pops the controller dialog whenever one pad blinks out.
+    private func attachNew() {
+        let type: ControllerType = pick(TVSettings.shared.values.player1Type, .proController)
+        let swapFaces = TVSettings.shared.values.swapFaceButtons
+        var used = Set(attachedIndexes.values)
+
+        for pad in gamepads {
+            let key = ObjectIdentifier(pad)
+            guard attachedIndexes[key] == nil else { continue }
+
+            var index = 0
+            while used.contains(index) { index += 1 }
+            guard index < 8 else { break }
+
+            used.insert(index)
+            attachedIndexes[key] = index
+            pad.controllerType = type
+            pad.attach(index, controllerType: type)
+            pad.applyMapping(Self.mapping(for: pad, swapFaceButtons: swapFaces))
+            TVLog.write("controller attached to player \(index + 1)")
         }
     }
 
@@ -88,7 +118,10 @@ final class TVControllers: ObservableObject {
         }
         let type: ControllerType = pick(TVSettings.shared.values.player1Type, .proController)
         let swapFaces = TVSettings.shared.values.swapFaceButtons
+        attachedIndexes.removeAll()
+
         for (index, pad) in gamepads.prefix(8).enumerated() {
+            attachedIndexes[ObjectIdentifier(pad)] = index
             pad.controllerType = type
             pad.attach(index, controllerType: type)
             pad.applyMapping(Self.mapping(for: pad, swapFaceButtons: swapFaces))
@@ -114,5 +147,9 @@ final class TVControllers: ObservableObject {
         for pad in gamepads {
             Ryujinx.detachGamepad(pad.pointer)
         }
+        attachedIndexes.removeAll()
     }
+
+    /// Player slot per attached pad, so a pad that stays connected keeps its slot.
+    private var attachedIndexes: [ObjectIdentifier: Int] = [:]
 }

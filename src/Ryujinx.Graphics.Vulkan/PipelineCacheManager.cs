@@ -14,8 +14,11 @@ namespace Ryujinx.Graphics.Vulkan
         private const long MinimumSaveIntervalMs = 15_000;
         // tvOS (4 GB Apple TV): saving serialises the whole cache into memory
         // (vkGetPipelineCacheData), so a 256 MiB budget means spikes of that size
-        // while a game is already near the jetsam limit.
-        private static readonly long TotalCacheBudget = (OperatingSystem.IsTvOS() ? 64L : 256L) * 1024 * 1024;
+        // while a game is already near the jetsam limit. 128 MiB leaves the main
+        // cache 64 MiB: Animal Crossing passed a 32 MiB main budget mid-session, and
+        // once it does the cache stops being written, so every later run recompiles
+        // its shaders and stutters again.
+        private static readonly long TotalCacheBudget = (OperatingSystem.IsTvOS() ? 128L : 256L) * 1024 * 1024;
         private static readonly long MainCacheBudget = TotalCacheBudget / 2;
         private const long MinimumCacheBudget = 16L * 1024 * 1024;
         private const long InitialBytesPerPipeline = 128 * 1024;

@@ -1,3 +1,4 @@
+using Ryujinx.Common.Logging;
 using Ryujinx.Common.Memory;
 using Ryujinx.HLE.HOS.Services.Caps.Types;
 using SkiaSharp;
@@ -14,6 +15,11 @@ namespace Ryujinx.HLE.HOS.Services.Caps
         private readonly string _sdCardPath;
 
         private uint _shimLibraryVersion;
+
+        private const int ScreenshotWidth = 1280;
+        private const int ScreenshotHeight = 720;
+
+        private static bool _imageEncoderMissing;
 
         public CaptureManager(Switch device)
         {
@@ -107,30 +113,68 @@ namespace Ryujinx.HLE.HOS.Services.Caps
                 string folderPath = Path.Combine(_sdCardPath, "Nintendo", "Album", currentDateTime.Year.ToString("00"), currentDateTime.Month.ToString("00"), currentDateTime.Day.ToString("00"));
                 string filePath = GenerateFilePath(folderPath, applicationAlbumEntry, currentDateTime, hash);
 
-                // TODO: Handle that using the FS service implementation and return the right error code instead of throwing exceptions.
-                Directory.CreateDirectory(folderPath);
-
-                while (File.Exists(filePath))
+                // A game taking a photo (Animal Crossing's camera) must not be able to
+                // bring the emulator down, so a failure here is logged and reported as
+                // success: the picture the game keeps lives in its own save data, and
+                // this file is only for the system album.
+                try
                 {
-                    applicationAlbumEntry.AlbumFileDateTime.UniqueId++;
+                    Directory.CreateDirectory(folderPath);
 
-                    filePath = GenerateFilePath(folderPath, applicationAlbumEntry, currentDateTime, hash);
+                    while (File.Exists(filePath))
+                    {
+                        applicationAlbumEntry.AlbumFileDateTime.UniqueId++;
+
+                        filePath = GenerateFilePath(folderPath, applicationAlbumEntry, currentDateTime, hash);
+                    }
+
+                    SaveImage(screenshotData, filePath);
                 }
-
-                // NOTE: The saved JPEG file doesn't have the limitation in the extra EXIF data.
-                using SKBitmap bitmap = new(new SKImageInfo(1280, 720, SKColorType.Rgba8888, SKAlphaType.Premul));
-                int dataLen = screenshotData.Length > bitmap.ByteCount ? bitmap.ByteCount : screenshotData.Length;
-
-                Marshal.Copy(screenshotData, 0, bitmap.GetPixels(), dataLen);
-
-                using SKData data = bitmap.Encode(SKEncodedImageFormat.Jpeg, 80);
-                using FileStream file = File.OpenWrite(filePath);
-                data.SaveTo(file);
+                catch (Exception exception)
+                {
+                    Logger.Warning?.Print(LogClass.ServiceCaps, $"Screenshot not saved: {exception.GetType().Name} {exception.Message}");
+                }
 
                 return ResultCode.Success;
             }
 
             return ResultCode.NullInputBuffer;
+        }
+
+        /// JPEG through SkiaSharp where its native library is there, PNG otherwise:
+        /// no libSkiaSharp is built for tvOS, and the type initialiser failure used to
+        /// abort the process the moment a game saved a screenshot.
+        private static void SaveImage(byte[] screenshotData, string filePath)
+        {
+            if (!_imageEncoderMissing)
+            {
+                try
+                {
+                    using SKBitmap bitmap = new(new SKImageInfo(ScreenshotWidth, ScreenshotHeight, SKColorType.Rgba8888, SKAlphaType.Premul));
+                    int dataLen = Math.Min(screenshotData.Length, bitmap.ByteCount);
+
+                    Marshal.Copy(screenshotData, 0, bitmap.GetPixels(), dataLen);
+
+                    // NOTE: The saved JPEG file doesn't have the limitation in the extra EXIF data.
+                    using SKData data = bitmap.Encode(SKEncodedImageFormat.Jpeg, 80);
+                    using FileStream file = File.OpenWrite(filePath);
+                    data.SaveTo(file);
+
+                    return;
+                }
+                catch (Exception exception) when (exception is DllNotFoundException or TypeInitializationException or EntryPointNotFoundException)
+                {
+                    _imageEncoderMissing = true;
+
+                    Logger.Warning?.Print(LogClass.ServiceCaps, $"No JPEG encoder in this build ({exception.GetType().Name}); screenshots are saved as PNG");
+                }
+            }
+
+            string pngPath = Path.ChangeExtension(filePath, ".png");
+
+            using FileStream pngFile = File.Create(pngPath);
+
+            PngEncoder.Write(pngFile, screenshotData.AsSpan(0, Math.Min(screenshotData.Length, ScreenshotWidth * ScreenshotHeight * 4)), ScreenshotWidth, ScreenshotHeight);
         }
 
         private string GenerateFilePath(string folderPath, ApplicationAlbumEntry applicationAlbumEntry, DateTime currentDateTime, string hash)
