@@ -57,6 +57,24 @@ struct AvatarInfoC {
 };
 
 
+// User profiles (Library.cs add_user / delete_user / select_user / get_users).
+struct UserInfoC {
+    char* UserId;
+    char* Name;
+    unsigned char IsOpened;
+};
+
+struct UserArrayC {
+    int Count;
+    struct UserInfoC* Users;
+};
+
+void add_user(const char* name);
+void delete_user(const char* userId);
+void select_user(const char* userId);
+struct UserArrayC get_users(void);
+void free_users(struct UserArrayC users);
+
 
 typedef void (*DataCallbackFn)(const void* data, void* userData);
 

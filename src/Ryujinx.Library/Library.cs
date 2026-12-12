@@ -75,6 +75,8 @@ namespace Ryujinx.Library
         private static VirtualFileSystem _virtualFileSystem;
         private static ContentManager _contentManager;
         private static AccountManager _accountManager;
+        /// The profile store, for WindowBase.ShowPlayerSelectDialog (same assembly).
+        internal static AccountManager Accounts => _accountManager;
         private static LibHacHorizonManager _libHacHorizonManager;
         private static UserChannelPersistence _userChannelPersistence;
         private static InputManager _inputManager;
@@ -386,7 +388,7 @@ namespace Ryujinx.Library
         [UnmanagedCallersOnly(EntryPoint = "create_account")]
         public static void CreateAccount(IntPtr namePtr, IntPtr imagePtr, int imageLength)
         {
-            string name = Marshal.PtrToStringAnsi(namePtr);
+            string name = Marshal.PtrToStringUTF8(namePtr);
             byte[] image = null;
 
             if (imagePtr != IntPtr.Zero && imageLength > 0)
@@ -396,7 +398,17 @@ namespace Ryujinx.Library
                 Marshal.Copy(imagePtr, image, 0, imageLength);
             }
 
-            _accountManager.AddUser(name, image);
+            // No avatar picked (tvOS has no avatar picker): the stock profile picture.
+            // A null image leaves games with nothing to draw for that player.
+            image ??= HLE.HOS.Services.Account.Acc.AccountManager.DefaultUserImage;
+
+            // Switch nicknames are 10 characters; the service pads/cuts at 0x20 bytes.
+            if (!string.IsNullOrEmpty(name) && name.Length > 10)
+            {
+                name = name[..10];
+            }
+
+            _accountManager.AddUser(string.IsNullOrWhiteSpace(name) ? "Player" : name, image);
         }
 
         [UnmanagedCallersOnly(EntryPoint = "delete_account")]
@@ -405,6 +417,15 @@ namespace Ryujinx.Library
             string name = Marshal.PtrToStringAnsi(userId);
 
             HLE.HOS.Services.Account.Acc.UserId userIdObj = new HLE.HOS.Services.Account.Acc.UserId(name);
+
+            // The first profile owns the saves made before any of this existed.
+            if (userIdObj == HLE.HOS.Services.Account.Acc.AccountManager.DefaultUserId)
+            {
+                Logger.Warning?.Print(LogClass.Application, "The default user profile cannot be deleted");
+
+                return;
+            }
+
             _accountManager.DeleteUser(userIdObj);
         }
 
@@ -491,6 +512,144 @@ namespace Ryujinx.Library
         public static void RefreshAccountManager()
         {
             _accountManager.Refresh();
+        }
+
+        /// tvOS profile management (TVUsers.swift). Separate entry points from
+        /// create_account / open_user: no avatar picker on a TV, so the name is the
+        /// only thing asked for, and the ids come back from get_users.
+        [UnmanagedCallersOnly(EntryPoint = "add_user")]
+        public static void AddUser(IntPtr namePtr)
+        {
+            if (_accountManager == null)
+            {
+                Logger.Warning?.Print(LogClass.Application, "User profiles are not ready yet");
+
+                return;
+            }
+
+            string name = Marshal.PtrToStringUTF8(namePtr);
+
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = "Player";
+            }
+
+            // Switch nicknames are 10 characters; the service pads/cuts at 0x20 bytes.
+            if (name.Length > 10)
+            {
+                name = name[..10];
+            }
+
+            _accountManager.AddUser(name, HLE.HOS.Services.Account.Acc.AccountManager.DefaultUserImage);
+
+            Logger.Info?.Print(LogClass.Application, $"User profile added: {name}");
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "delete_user")]
+        public static void DeleteUser(IntPtr userIdPtr)
+        {
+            if (_accountManager == null)
+            {
+                Logger.Warning?.Print(LogClass.Application, "User profiles are not ready yet");
+
+                return;
+            }
+
+            HLE.HOS.Services.Account.Acc.UserId userId = new(Marshal.PtrToStringAnsi(userIdPtr));
+
+            // The first profile owns every save made before profiles existed here.
+            if (userId == HLE.HOS.Services.Account.Acc.AccountManager.DefaultUserId)
+            {
+                Logger.Warning?.Print(LogClass.Application, "The default user profile cannot be deleted");
+
+                return;
+            }
+
+            _accountManager.DeleteUser(userId);
+
+            Logger.Info?.Print(LogClass.Application, "User profile deleted");
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "select_user")]
+        public static void SelectUser(IntPtr userIdPtr)
+        {
+            if (_accountManager == null)
+            {
+                Logger.Warning?.Print(LogClass.Application, "User profiles are not ready yet");
+
+                return;
+            }
+
+            HLE.HOS.Services.Account.Acc.UserId userId = new(Marshal.PtrToStringAnsi(userIdPtr));
+
+            _accountManager.OpenUser(userId);
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "get_users")]
+        public static unsafe UserArray GetUsers()
+        {
+            if (_accountManager == null)
+            {
+                return new UserArray { Count = 0, Users = null };
+            }
+
+            HLE.HOS.Services.Account.Acc.UserProfile[] profiles = _accountManager.GetAllUsers().ToArray();
+            HLE.HOS.Services.Account.Acc.UserId openedId = _accountManager.LastOpenedUser?.UserId ?? default;
+
+            UserInfo* users = (UserInfo*)Marshal.AllocHGlobal(sizeof(UserInfo) * Math.Max(profiles.Length, 1));
+
+            for (int i = 0; i < profiles.Length; i++)
+            {
+                HLE.HOS.Services.Account.Acc.UserProfile profile = profiles[i];
+
+                users[i] = new UserInfo
+                {
+                    UserId = (sbyte*)Marshal.StringToHGlobalAnsi(profile.UserId.ToString()),
+                    Name = (sbyte*)AllocUtf8(profile.Name ?? string.Empty),
+                    IsOpened = (byte)(profile.UserId == openedId ? 1 : 0)
+                };
+            }
+
+            return new UserArray
+            {
+                Count = profiles.Length,
+                Users = users
+            };
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "free_users")]
+        public static unsafe void FreeUsers(UserArray userArray)
+        {
+            if (userArray.Users == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < userArray.Count; i++)
+            {
+                if (userArray.Users[i].UserId != null)
+                {
+                    Marshal.FreeHGlobal((IntPtr)userArray.Users[i].UserId);
+                }
+
+                if (userArray.Users[i].Name != null)
+                {
+                    Marshal.FreeHGlobal((IntPtr)userArray.Users[i].Name);
+                }
+            }
+
+            Marshal.FreeHGlobal((IntPtr)userArray.Users);
+        }
+
+        private static unsafe IntPtr AllocUtf8(string value)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(value);
+            IntPtr ptr = Marshal.AllocHGlobal(bytes.Length + 1);
+
+            Marshal.Copy(bytes, 0, ptr, bytes.Length);
+            ((byte*)ptr)[bytes.Length] = 0;
+
+            return ptr;
         }
 
         [UnmanagedCallersOnly(EntryPoint = "get_dlc_nca_list")]
@@ -1319,6 +1478,21 @@ namespace Ryujinx.Library
             public byte* ImageData;    
             public int ImageSize;     
             public sbyte* FileName;  
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public unsafe struct UserInfo
+        {
+            public sbyte* UserId;
+            public sbyte* Name;
+            public byte IsOpened;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public unsafe struct UserArray
+        {
+            public int Count;
+            public UserInfo* Users;
         }
 
         [StructLayout(LayoutKind.Sequential)]

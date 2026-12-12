@@ -37,6 +37,7 @@ final class TVAppDelegate: UIResponder, UIApplicationDelegate {
         TVLog.write("core initialized, firmware '\(Ryujinx.installedFirmwareVersion)', prod.keys \(TVPaths.hasProdKeys)")
 
         TVTextInput.register()
+        TVPlayerSelect.register()
 
         TVLog.write("step: audio, controllers, UI")
         Self.configureAudioSession()

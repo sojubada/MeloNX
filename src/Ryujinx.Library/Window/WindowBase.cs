@@ -16,6 +16,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using AntiAliasing = Ryujinx.Common.Configuration.AntiAliasing;
@@ -523,6 +524,68 @@ namespace Ryujinx.Library
 
         public Ryujinx.HLE.HOS.Services.Account.Acc.UserProfile ShowPlayerSelectDialog()
         {
+            // Local multiplayer (Animal Crossing party play) and games that ask which
+            // profile owns a save bring this up. With one profile there is nothing to
+            // choose, so the old behaviour stands and nothing pops up mid-game.
+            if (OperatingSystem.IsIOS() || OperatingSystem.IsTvOS())
+            {
+                Ryujinx.HLE.HOS.Services.Account.Acc.AccountManager accounts = Library.Accounts;
+
+                if (accounts != null)
+                {
+                    Ryujinx.HLE.HOS.Services.Account.Acc.UserProfile[] profiles = accounts.GetAllUsers().ToArray();
+
+                    if (profiles.Length > 1)
+                    {
+                        Ryujinx.HLE.HOS.Services.Account.Acc.UserId openedId = accounts.LastOpenedUser?.UserId ?? default;
+
+                        AlertHelper.UserSelectEntry[] entries = new AlertHelper.UserSelectEntry[profiles.Length];
+
+                        for (int i = 0; i < profiles.Length; i++)
+                        {
+                            entries[i] = new AlertHelper.UserSelectEntry
+                            {
+                                UserId = profiles[i].UserId.ToString(),
+                                Name = profiles[i].Name ?? string.Empty,
+                                IsOpened = profiles[i].UserId == openedId
+                            };
+                        }
+
+                        string picked = null;
+                        using ManualResetEventSlim pickReceived = new(false);
+
+                        bool shown = AlertHelper.ShowUserSelect("플레이어 선택", entries, userId =>
+                        {
+                            picked = userId;
+                            pickReceived.Set();
+                        });
+
+                        // No handler in the app: waiting here would freeze the game.
+                        if (shown)
+                        {
+                            pickReceived.Wait();
+
+                            Ryujinx.HLE.HOS.Services.Account.Acc.UserProfile selected =
+                                profiles.FirstOrDefault(profile => profile.UserId.ToString() == picked);
+
+                            if (selected != null)
+                            {
+                                Ryujinx.Common.Logging.Logger.Info?.Print(Ryujinx.Common.Logging.LogClass.Application, $"Player select: {selected.Name}");
+
+                                return selected;
+                            }
+
+                            // Cancelled: tell the game instead of leaving it waiting.
+                            Ryujinx.Common.Logging.Logger.Info?.Print(Ryujinx.Common.Logging.LogClass.Application, "Player select: cancelled");
+
+                            return null;
+                        }
+
+                        Ryujinx.Common.Logging.Logger.Warning?.Print(Ryujinx.Common.Logging.LogClass.Application, "Player select: no handler in the app, using the current user");
+                    }
+                }
+            }
+
             return AccountSaveDataManager.GetLastUsedUser();
         }
 

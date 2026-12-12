@@ -61,8 +61,11 @@ struct TVSettingsView: View {
                     }
                     Toggle("PPTC (번역 캐시)", isOn: v.ptc)
                     Toggle("인터넷 접속 허용", isOn: v.internetAccess)
+                    NavigationLink("유저 관리") { TVUsersView() }
                 } header: {
                     Text("시스템")
+                } footer: {
+                    Text("유저 관리: 세이브를 나누거나 한 화면에서 여러 명이 하는 게임(모여봐요 동물의 숲 등)에 쓸 유저를 추가합니다.")
                 }
 
                 Section {
