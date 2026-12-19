@@ -140,6 +140,33 @@ final class TVEmulationViewController: GCEventViewController {
         Ryujinx.setViewSize(view.bounds)
         Ryujinx.setUnboundedPresentTargetFps(for: view.window?.screen)
 
+        // A previous game in this run can leave too little memory for the next one,
+        // which then dies while loading with no message. Say so before starting.
+        if TVEmulator.shared.launchBlock() == nil, TVEmulator.shared.startMemoryLow {
+            let available = TVMemory.availableMB
+            TVLog.write("start: low memory before the game (\(available) MB); asking")
+            controllerUserInteractionEnabled = true
+            let alert = UIAlertController(title: "메모리가 부족합니다",
+                                          message: "앞서 실행한 게임의 메모리가 아직 남아 있습니다 (\(available) MB 사용 가능). 이대로 시작하면 로딩 중에 앱이 종료될 수 있습니다. 앱을 닫고 다시 실행하면 안정적으로 시작됩니다.",
+                                          preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "앱 닫기", style: .destructive) { _ in
+                TVLog.write("start: closing the app to free memory")
+                exit(0)
+            })
+            alert.addAction(UIAlertAction(title: "그래도 시작", style: .default) { [weak self] _ in
+                self?.controllerUserInteractionEnabled = false
+                self?.startGame()
+            })
+            alert.addAction(UIAlertAction(title: "취소", style: .cancel) { [weak self] _ in
+                self?.dismiss(animated: true)
+            })
+            present(alert, animated: true)
+            return
+        }
+        startGame()
+    }
+
+    private func startGame() {
         do {
             try TVEmulator.shared.start(game)
         } catch let block as TVLaunchBlock {

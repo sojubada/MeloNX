@@ -18,6 +18,11 @@
     <TrimmerSingleWarn>false</TrimmerSingleWarn>
     <HybridGlobalization>true</HybridGlobalization>
     <OptimizationPreference>Speed</OptimizationPreference>
+    <!-- NativeAOT targets plain ARMv8.0 for tvos-arm64 (apple-m1 is only the macOS
+         default): Interlocked/lock used LL/SC loops and LibHac's AES/SHA software
+         paths. The tvOS MeloNX devices are A12 (ARMv8.3) and A15, which have all of
+         these; A12 has no dotprod. An A8 Apple TV HD would not run this build. -->
+    <IlcInstructionSet Condition=" '$(RuntimeIdentifier)' == 'tvos-arm64' ">lse,rcpc,crc,rdma,aes,sha1,sha2</IlcInstructionSet>
   </PropertyGroup>
 
   <ItemGroup>

@@ -139,7 +139,9 @@ final class TVAppDelegate: UIResponder, UIApplicationDelegate {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, options: .mixWithOthers)
             try session.setPreferredSampleRate(48000)
-            try session.setPreferredIOBufferDuration(0.005)
+            // 10 ms: half the wake-ups of 5 ms, and more slack before the output
+            // underruns (crackles) when a game keeps the CPU busy.
+            try session.setPreferredIOBufferDuration(0.01)
             try session.setActive(true)
         } catch {
             TVLog.write("audio session: \(error.localizedDescription)")

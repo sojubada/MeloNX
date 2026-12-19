@@ -68,6 +68,15 @@ enum TVPaths {
         TVLog.write("---- launch \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] ?? "?") (\(Bundle.main.infoDictionary?["CFBundleVersion"] ?? "?")), \(ProcessInfo.processInfo.operatingSystemVersionString)")
         TVLog.write("documents: \(documents.path) (app can write: \(root.standardizedFileURL == documents.standardizedFileURL))")
         TVLog.write("data root: \(root.path)")
+        // tvOS may empty Library/Caches when storage runs low, and the saves live
+        // under the data root. Record whether Application Support (not purged)
+        // can be written, to decide on moving the data root there.
+        if let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("MeloNX", isDirectory: true) {
+            let writable = isWritable(support)
+            TVLog.write("application support: \(writable ? "writable" : "not writable") (\(support.path))")
+            if !writable { try? fm.removeItem(at: support) }
+        }
 
         importKeys()
         setenv("MELONX_BASE_DIR", root.path, 1)
@@ -237,7 +246,15 @@ enum TVLog {
     }()
 
     static func open(_ dir: URL) {
-        tvLogFD = Darwin.open(dir.appendingPathComponent("tvos-app.log").path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        // Appended to across runs; past 1 MB the older half of its history moves
+        // to tvos-app.prev.log so the file the logs are read from stays small.
+        let appLog = dir.appendingPathComponent("tvos-app.log").path
+        if let size = (try? FileManager.default.attributesOfItem(atPath: appLog))?[.size] as? Int, size > 1_048_576 {
+            let previous = dir.appendingPathComponent("tvos-app.prev.log").path
+            Darwin.unlink(previous)
+            Darwin.rename(appLog, previous)
+        }
+        tvLogFD = Darwin.open(appLog, O_WRONLY | O_CREAT | O_APPEND, 0o644)
 
         // Core output and .NET fatal errors go to stdout/stderr
         // Keep the last four runs (stdout.prev.log = previous, then prev2...prev4):

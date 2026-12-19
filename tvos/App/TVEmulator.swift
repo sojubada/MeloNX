@@ -61,6 +61,11 @@ final class TVEmulator: ObservableObject {
     @Published private(set) var state: State = .idle
     @Published private(set) var firmwareVersion: String = ""
     @Published private(set) var loading = false
+    /// Checked once per refresh, not on every render of the home screen: the JIT
+    /// probe maps and reprotects a page, and the firmware search walks every input
+    /// folder, which SwiftUI repeated on each focus move.
+    @Published private(set) var jitAvailable = false
+    @Published private(set) var firmwareZip: URL?
     /// Under ~300 MB left the game is close to being closed by tvOS: the game
     /// screen shows a "save now" hint (TVEmulationViewController).
     @Published private(set) var lowMemory = false
@@ -89,14 +94,13 @@ final class TVEmulator: ObservableObject {
         timer.setEventHandler {
             TVMemory.raiseJetsamLimit("watch")
             ticks += 1
-            // Every 30 s: a game killed by jetsam leaves no crash line, so the
+            // Every 60 s: a game killed by jetsam leaves no crash line, so the
             // last of these shows how close it was.
             let available = TVMemory.availableMB
             if ticks % 60 == 0 {
                 // footprint = everything charged to the app; Metal = GPU share of it
                 TVLog.write("mem: available \(available) MB, footprint \(TVMemory.footprintMB) MB, Metal \(TVMemory.metalMB) MB; \(TVMemory.ledgerSummary)")
             }
-            // What the footprint is made of: at 5 s (after loading), every 30 s, and when it gets low
             // The full memory map walk (thousands of regions) only when memory runs low
             if available < Self.lowMemoryMB && !self.lowMemory {
                 DispatchQueue.global(qos: .utility).async { TVLog.write(TVMemory.regionSummary()) }
@@ -123,7 +127,14 @@ final class TVEmulator: ObservableObject {
     // MARK: Library
 
     func refresh() {
+        // The library stays under a running game and still gets didBecomeActive
+        // (screensaver, Home): reloading the key set and parsing every game through
+        // the core while it emulates raced the running game and stalled the resume
+        // (12/19 log: 10 rescans during play, some twice in a second).
+        guard !threadActive else { return }
+
         loading = true
+        jitAvailable = TVJIT.isAvailable
         TVPaths.importKeys()
         Ryujinx.reloadKeySet()
         firmwareVersion = Ryujinx.installedFirmwareVersion
@@ -131,9 +142,11 @@ final class TVEmulator: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             let found = Self.scan()
             let unsupported = Self.scanUnsupported()
+            let zip = TVPaths.firmwareCandidate
             DispatchQueue.main.async {
                 self.games = found
                 self.unsupportedGames = unsupported
+                self.firmwareZip = zip
                 self.loading = false
             }
         }
@@ -169,16 +182,34 @@ final class TVEmulator: ObservableObject {
         return result
     }
 
+    /// Parsed game info by path + size + modification time: getGameInfo opens and
+    /// decrypts each file through the core, and the library refreshes on every
+    /// return to the app. Touched only from scan(), on one background queue at a time.
+    nonisolated(unsafe) private static var infoCache: [String: GameInfo] = [:]
+
     private static func scan() -> [GameInfo] {
         let exts: Set<String> = ["nsp", "xci", "nro"]
         let files = TVPaths.find(in: TVPaths.inputDirs) { exts.contains($0.pathExtension.lowercased()) }
         var result: [GameInfo] = []
+        var cache: [String: GameInfo] = [:]
+        var parsed = 0
         for url in files {
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let key = "\(url.path)|\(values?.fileSize ?? -1)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+            if let known = infoCache[key] {
+                cache[key] = known
+                result.append(known)
+                continue
+            }
             guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
             defer { try? handle.close() }
-            result.append(Ryujinx.getGameInfo(arg0: handle.fileDescriptor, arg1: url.pathExtension as NSString, path: url))
+            let info = Ryujinx.getGameInfo(arg0: handle.fileDescriptor, arg1: url.pathExtension as NSString, path: url)
+            cache[key] = info
+            result.append(info)
+            parsed += 1
         }
-        TVLog.write("scan: \(result.count) game(s)")
+        infoCache = cache
+        TVLog.write("scan: \(result.count) game(s), \(parsed) parsed")
         return result.sorted { $0.titleName.localizedCaseInsensitiveCompare($1.titleName) == .orderedAscending }
     }
 
@@ -206,7 +237,7 @@ final class TVEmulator: ObservableObject {
     /// Why a game cannot start right now, or nil when it can.
     func launchBlock() -> TVLaunchBlock? {
         if threadActive || isRunning { return .alreadyRunning }
-        if !TVJIT.isAvailable { return .noJIT }
+        if !TVJIT.isAvailable { jitAvailable = false; return .noJIT }
         if !TVControllers.shared.hasGamepad { return .noGamepad }
         if !TVPaths.hasProdKeys { return .noKeys }
         if firmwareVersion.isEmpty { return .noFirmware }
@@ -215,6 +246,14 @@ final class TVEmulator: ObservableObject {
 
     /// Starts the emulation thread. The caller must already have handed the
     /// CAMetalLayer to the core (TVEmulationViewController does that first).
+    /// A fresh process has ~5,470 MB available. Starts below this followed a
+    /// previous game in the same run and died while loading (12/19 log: 3,435 and
+    /// 3,756 MB, no crash line: jetsam).
+    static let lowStartMB = 3_900
+
+    /// Memory left by the previous game: the start screen offers to close the app.
+    var startMemoryLow: Bool { TVMemory.availableMB < Self.lowStartMB }
+
     func start(_ game: GameInfo) throws {
         if let block = launchBlock() { throw block }
 
@@ -238,7 +277,11 @@ final class TVEmulator: ObservableObject {
             // Highest QoS so the emulator gets the A15's performance cores first
             pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
             let code = Ryujinx.mainRyu(options)
-            TVLog.write("emulation ended with code \(code)")
+            TVLog.write("emulation ended with code \(code); available \(TVMemory.availableMB) MB, footprint \(TVMemory.footprintMB) MB, Metal \(TVMemory.metalMB) MB")
+            // What the game left behind once the core has let go of it
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 5) {
+                TVLog.write("after game: available \(TVMemory.availableMB) MB, footprint \(TVMemory.footprintMB) MB, Metal \(TVMemory.metalMB) MB; \(TVMemory.ledgerSummary)")
+            }
 
             DispatchQueue.main.async {
                 self.memoryWatch?.cancel()

@@ -85,7 +85,7 @@ struct TVLibraryView: View {
 
     private var status: some View {
         HStack(spacing: 28) {
-            StatusChip(label: "JIT", value: TVJIT.isAvailable ? "사용 가능" : "없음", ok: TVJIT.isAvailable)
+            StatusChip(label: "JIT", value: emulator.jitAvailable ? "사용 가능" : "없음", ok: emulator.jitAvailable)
             StatusChip(label: "게임패드", value: controllers.summary, ok: controllers.hasGamepad)
             StatusChip(label: "prod.keys", value: TVPaths.hasProdKeys ? "있음" : "없음", ok: TVPaths.hasProdKeys)
             StatusChip(label: "펌웨어", value: emulator.firmwareVersion.isEmpty ? "미설치" : emulator.firmwareVersion,
@@ -101,7 +101,7 @@ struct TVLibraryView: View {
             } label: {
                 Label("새로고침", systemImage: "arrow.clockwise")
             }
-            if !TVJIT.isAvailable {
+            if !emulator.jitAvailable {
                 Button {
                     TVJIT.request(automatic: false) { ok in
                         if !ok {
@@ -113,7 +113,7 @@ struct TVLibraryView: View {
                     Label("JIT 켜기 (TrollStore)", systemImage: "bolt.fill")
                 }
             }
-            if let firmware = TVPaths.firmwareCandidate,
+            if let firmware = emulator.firmwareZip,
                emulator.firmwareVersion.isEmpty || installingFirmware || !FirmwareRecord.isInstalled(firmware) {
                 // Offered when nothing is installed, or for a .zip other than the one
                 // already installed from (a newer firmware to update to)

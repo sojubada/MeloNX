@@ -1300,7 +1300,25 @@ namespace Ryujinx.Library
             // never got to "emulation ended", and this shows where it stopped.
             Logger.Info?.Print(LogClass.Application, "Shutdown: render loop ended, disposing the emulation context");
             _emulationContext.Dispose();
-            Logger.Info?.Print(LogClass.Application, "Shutdown: emulation context disposed, disposing the window");
+            Logger.Info?.Print(LogClass.Application, "Shutdown: emulation context disposed, disposing the GPU");
+
+            // MeloNX never disposed the GPU context, so every game left its renderer
+            // behind: all Metal textures and buffers (1 GB after 20 minutes of Mario),
+            // the render thread waiting forever, and an unsaved pipeline cache (every
+            // launch logged "0.00 KiB main data"). The next game in the same run then
+            // died while loading (12/19 log). Same order as Ryujinx's AppHost: the
+            // emulation context first, then the GPU, whose dispose also releases the
+            // render loop still parked in ThreadedRenderer.RenderLoop.
+            try
+            {
+                _emulationContext.DisposeGpu();
+                Logger.Info?.Print(LogClass.Application, "Shutdown: GPU disposed, disposing the window");
+            }
+            catch (Exception exception)
+            {
+                Logger.Error?.Print(LogClass.Application, $"Shutdown: GPU dispose failed: {exception}");
+            }
+
             _window.Dispose();
             Logger.Info?.Print(LogClass.Application, "Shutdown: window disposed");
 
