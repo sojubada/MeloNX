@@ -88,8 +88,8 @@ final class TVControllers: ObservableObject {
     /// every player disconnect and reconnect, which in Animal Crossing drops the
     /// second resident and pops the controller dialog whenever one pad blinks out.
     private func attachNew() {
-        let type: ControllerType = pick(TVSettings.shared.values.player1Type, .proController)
-        let swapFaces = TVSettings.shared.values.swapFaceButtons
+        let settings = TVSettings.shared.active ?? TVSettings.shared.values
+        let type: ControllerType = pick(settings.player1Type, .proController)
         var used = Set(attachedIndexes.values)
 
         for pad in gamepads {
@@ -104,7 +104,7 @@ final class TVControllers: ObservableObject {
             attachedIndexes[key] = index
             pad.controllerType = type
             pad.attach(index, controllerType: type)
-            pad.applyMapping(Self.mapping(for: pad, swapFaceButtons: swapFaces))
+            pad.applyMapping(Self.mapping(for: pad, settings: settings))
             TVLog.write("controller attached to player \(index + 1)")
         }
     }
@@ -116,24 +116,56 @@ final class TVControllers: ObservableObject {
         for pad in gamepads {
             Ryujinx.detachGamepad(pad.pointer)
         }
-        let type: ControllerType = pick(TVSettings.shared.values.player1Type, .proController)
-        let swapFaces = TVSettings.shared.values.swapFaceButtons
+        let settings = TVSettings.shared.active ?? TVSettings.shared.values
+        let type: ControllerType = pick(settings.player1Type, .proController)
         attachedIndexes.removeAll()
 
         for (index, pad) in gamepads.prefix(8).enumerated() {
             attachedIndexes[ObjectIdentifier(pad)] = index
             pad.controllerType = type
             pad.attach(index, controllerType: type)
-            pad.applyMapping(Self.mapping(for: pad, swapFaceButtons: swapFaces))
+            let layout = Self.faceLayout(for: pad.name, settings: settings)
+            pad.applyMapping(Self.mapping(for: pad, settings: settings))
+            TVLog.write("player \(index + 1): \(pad.name), Switch A on the \(layout == .right ? "right" : "bottom") button")
         }
     }
 
-    /// The saved mapping for this pad, with A↔B and X↔Y exchanged when asked: on an
-    /// Xbox or PlayStation pad the Switch's A (confirm) then sits on the right-hand
-    /// button, where it is on a Switch controller.
-    static func mapping(for pad: NativeController, swapFaceButtons: Bool) -> ControllerMapping {
+    enum FaceLayout: Int, CaseIterable, Identifiable {
+        case automatic = 0, right = 1, bottom = 2
+        var id: Int { rawValue }
+        var title: String {
+            switch self {
+            case .automatic: return "자동"
+            case .right: return "오른쪽 (닌텐도 배치)"
+            case .bottom: return "아래 (Xbox 배치)"
+            }
+        }
+    }
+
+    /// Pads that are likely printed with the Switch's labels (A on the right). Only a
+    /// hint on the settings screen: whether GameController reports such a pad by
+    /// position or by label is not known for every model, so the button test there
+    /// decides, not this guess.
+    static func hasNintendoLabels(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["8bitdo", "pro controller", "joy-con", "joycon", "nintendo", "snes", "nes controller", "n64", "sn30", "sf30"]
+            .contains { lower.contains($0) }
+    }
+
+    /// Where the Switch's A ends up on this pad.
+    static func faceLayout(for name: String, settings: TVSettingsValues) -> FaceLayout {
+        switch FaceLayout(rawValue: settings.faceLayouts[name] ?? 0) ?? .automatic {
+        case .right: return .right
+        case .bottom: return .bottom
+        case .automatic: return settings.swapFaceButtons ? .right : .bottom
+        }
+    }
+
+    /// The saved mapping for this pad, with A↔B and X↔Y exchanged when the Switch's A
+    /// should be the right-hand button (buttonA is the bottom one on every pad).
+    static func mapping(for pad: NativeController, settings: TVSettingsValues) -> ControllerMapping {
         var mapping = ControllerMappingStore.shared.mapping(for: pad)
-        guard swapFaceButtons else { return mapping }
+        guard faceLayout(for: pad.name, settings: settings) == .right else { return mapping }
         let a = mapping[.A], b = mapping[.B]
         let x = mapping[.X], y = mapping[.Y]
         mapping[.A] = b

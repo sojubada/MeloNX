@@ -40,6 +40,9 @@ struct TVSettingsValues: Codable, Equatable {
     // Input
     var player1Type: Int = ControllerType.proController.id
     var swapFaceButtons = false
+    /// Per pad (by name): where the Switch's A sits. 0 = automatic (right on pads
+    /// with Nintendo labels, else by swapFaceButtons), 1 = right, 2 = bottom.
+    var faceLayouts: [String: Int] = [:]
 
     // Menu
     var menuMusic = true
@@ -49,6 +52,7 @@ struct TVSettingsValues: Codable, Equatable {
     var debugLogs = false
     var metalHUD = false                   // Metal Performance HUD, applies at next app launch
     var guestSwap = true                   // back guest RAM with swap files (flash), applies at next app launch
+    var autoBackup = true                  // copy the saves when a game ends (TVBackup)
 }
 
 /// Case of a MeloNX option enum by its `id` (Int), as stored in the settings.
@@ -95,9 +99,18 @@ final class TVSettings: ObservableObject {
 
     func reset() { values = TVSettingsValues() }
 
-    /// Fills the core options from the saved settings.
-    func apply(to o: inout Options) {
-        let v = values
+    /// The settings the running game started with: its own (TVGameSettings) or the
+    /// global ones. Read by the controller code while the game runs.
+    var active: TVSettingsValues?
+
+    /// Settings a game starts with.
+    func effective(for titleId: String) -> TVSettingsValues {
+        TVGameSettings.shared.values(for: titleId) ?? values
+    }
+
+    /// Fills the core options from the saved settings (or a game's own).
+    func apply(to o: inout Options, values chosen: TVSettingsValues? = nil) {
+        let v = chosen ?? values
         o.resScale = v.resScale
         o.disableDockedMode = !v.dockedMode
         o.aspectRatio = pick(v.aspectRatio, .fixed16x9)

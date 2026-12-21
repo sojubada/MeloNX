@@ -17,6 +17,7 @@
 //
 
 import UIKit
+import SwiftUI
 import MetalKit
 import GameController
 import Combine
@@ -46,6 +47,21 @@ final class TVEmulationViewController: GCEventViewController {
         })
         present(alert, animated: true)
     }
+
+    private var amiiboCancellable: AnyCancellable?
+
+    private let amiiboLabel: UILabel = {
+        let label = UILabel()
+        label.text = "  amiibo를 기다리고 있습니다 — 일시정지(Menu 또는 − + L R) → amiibo  "
+        label.font = .systemFont(ofSize: 28, weight: .semibold)
+        label.textColor = .white
+        label.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.85)
+        label.layer.cornerRadius = 12
+        label.clipsToBounds = true
+        label.isHidden = true
+        label.translatesAutoresizingMaskIntoConstraints = false
+        return label
+    }()
 
     private let lowMemoryLabel: UILabel = {
         let label = UILabel()
@@ -85,6 +101,16 @@ final class TVEmulationViewController: GCEventViewController {
             lowMemoryLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             lowMemoryLabel.heightAnchor.constraint(equalToConstant: 56),
         ])
+        view.addSubview(amiiboLabel)
+        NSLayoutConstraint.activate([
+            amiiboLabel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -50),
+            amiiboLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            amiiboLabel.heightAnchor.constraint(equalToConstant: 56),
+        ])
+        amiiboCancellable = TVEmulator.shared.$amiiboWaiting
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] waiting in self?.amiiboLabel.isHidden = !waiting }
+
         lowMemoryCancellable = TVEmulator.shared.$lowMemory
             .receive(on: DispatchQueue.main)
             .sink { [weak self] low in self?.lowMemoryLabel.isHidden = !low }
@@ -244,6 +270,13 @@ final class TVEmulationViewController: GCEventViewController {
         alert.addAction(UIAlertAction(title: "계속하기", style: .cancel) { [weak self] _ in
             self?.resume()
         })
+        // Offered only while the game has its amiibo reader open
+        if TVAmiibo.waitingDevice != nil {
+            alert.addAction(UIAlertAction(title: "amiibo 올리기", style: .default) { [weak self] _ in
+                // After the alert has gone, or UIKit refuses the second presentation
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { self?.showAmiiboPicker() }
+            })
+        }
         alert.addAction(UIAlertAction(title: "게임 종료", style: .destructive) { [weak self] _ in
             self?.pauseMenuShown = false
             self?.controllerUserInteractionEnabled = false
@@ -251,6 +284,21 @@ final class TVEmulationViewController: GCEventViewController {
             TVEmulator.shared.stop()
         })
         present(alert, animated: true)
+    }
+
+    /// The amiibo list over the paused game; the game resumes once one is placed
+    /// or the list is closed.
+    private func showAmiiboPicker() {
+        let titleId = game.titleId
+        let picker = UIHostingController(rootView: TVAmiiboPicker(titleId: titleId) { [weak self] placed in
+            self?.dismiss(animated: true) {
+                if !placed { TVLog.write("amiibo picker closed without a scan") }
+                self?.resume()
+            }
+        })
+        picker.modalPresentationStyle = .overFullScreen
+        picker.view.backgroundColor = .clear
+        present(picker, animated: true)
     }
 
     private func resume() {

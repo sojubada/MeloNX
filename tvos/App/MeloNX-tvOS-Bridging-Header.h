@@ -75,6 +75,13 @@ void select_user(const char* userId);
 struct UserArrayC get_users(void);
 void free_users(struct UserArrayC users);
 
+// Library.cs: content meta of a game file as UTF-8 JSON (free with free_native_string),
+// and the virtual amiibo reader of the running game.
+char* get_content_meta(const char* path);
+void free_native_string(char* value);
+int amiibo_searching_device(void);
+int scan_amiibo(const char* amiiboId, int randomUuid);
+
 
 typedef void (*DataCallbackFn)(const void* data, void* userData);
 

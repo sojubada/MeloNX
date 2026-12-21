@@ -66,6 +66,12 @@ final class TVEmulator: ObservableObject {
     /// folder, which SwiftUI repeated on each focus move.
     @Published private(set) var jitAvailable = false
     @Published private(set) var firmwareZip: URL?
+    /// Update and DLC files found among the game files, by the game's title id
+    /// (lowercase). They are not games of their own.
+    @Published private(set) var updates: [String: [TVAddon]] = [:]
+    @Published private(set) var dlcs: [String: [TVAddon]] = [:]
+    /// The running game has opened its amiibo reader (TVAmiibo).
+    @Published private(set) var amiiboWaiting = false
     /// Under ~300 MB left the game is close to being closed by tvOS: the game
     /// screen shows a "save now" hint (TVEmulationViewController).
     @Published private(set) var lowMemory = false
@@ -94,6 +100,12 @@ final class TVEmulator: ObservableObject {
         timer.setEventHandler {
             TVMemory.raiseJetsamLimit("watch")
             ticks += 1
+            // The game opened its amiibo reader: the game screen shows how to place one
+            let amiibo = TVAmiibo.waitingDevice != nil
+            if amiibo != self.amiiboWaiting {
+                self.amiiboWaiting = amiibo
+                TVLog.write("amiibo reader \(amiibo ? "waiting" : "closed")")
+            }
             // Every 60 s: a game killed by jetsam leaves no crash line, so the
             // last of these shows how close it was.
             let available = TVMemory.availableMB
@@ -143,8 +155,17 @@ final class TVEmulator: ObservableObject {
             let found = Self.scan()
             let unsupported = Self.scanUnsupported()
             let zip = TVPaths.firmwareCandidate
+            // A game seen with its update or DLC files for the first time starts
+            // with the newest update and all DLC, as a Switch with them installed.
+            for game in found.games {
+                let id = game.titleId.lowercased()
+                TVUpdates.selectNewestIfUnset(found.updates[id] ?? [], titleId: id)
+                TVDlc.enableAllIfUnset(found.dlcs[id] ?? [], titleId: id)
+            }
             DispatchQueue.main.async {
-                self.games = found
+                self.games = found.games
+                self.updates = found.updates
+                self.dlcs = found.dlcs
                 self.unsupportedGames = unsupported
                 self.firmwareZip = zip
                 self.loading = false
@@ -157,6 +178,93 @@ final class TVEmulator: ObservableObject {
     /// Game files the core cannot open, so they do not just silently go missing:
     /// compressed dumps (.nsz/.xcz) and split dumps (a folder named *.nsp/*.xci
     /// holding 00, 01, ... parts, as made for FAT32 cards).
+    private static func scanUnsupported() -> [String] {
+        let compressed: Set<String> = ["nsz", "xcz"]
+        var result: [String] = []
+        for dir in TVPaths.inputDirs {
+            guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isDirectoryKey],
+                                                         options: [.skipsHiddenFiles]) else { continue }
+            for case let url as URL in e {
+                let ext = url.pathExtension.lowercased()
+                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                if isDir {
+                    if ["nsp", "xci"].contains(ext) {
+                        result.append("\(url.lastPathComponent) — 분할 덤프 폴더(00, 01…): 하나의 파일로 합쳐야 합니다")
+                        e.skipDescendants()
+                    } else if ["bis", "sdcard", "system", "Logs", "swap", "games", "mods"].contains(url.lastPathComponent) {
+                        e.skipDescendants()
+                    }
+                } else if compressed.contains(ext) {
+                    result.append("\(url.lastPathComponent) — 압축 형식(.\(ext)): .\(ext == "nsz" ? "nsp" : "xci")로 풀어야 합니다")
+                }
+            }
+        }
+        if !result.isEmpty { DiagLog.warn(.storage, "unsupported game files", detail: result.joined(separator: "; ")) }
+        return result
+    }
+
+    /// Parsed game info and content meta by path + size + modification time:
+    /// both open and decrypt the file through the core, and the library refreshes on
+    /// every return to the app. Touched only from scan(), one background queue at a time.
+    nonisolated(unsafe) private static var infoCache: [String: GameInfo] = [:]
+    nonisolated(unsafe) private static var metaCache: [String: [TVContentMeta]] = [:]
+
+    private struct ScanResult {
+        var games: [GameInfo] = []
+        var updates: [String: [TVAddon]] = [:]
+        var dlcs: [String: [TVAddon]] = [:]
+    }
+
+    private static func scan() -> ScanResult {
+        let exts: Set<String> = ["nsp", "xci", "nro"]
+        let files = TVPaths.find(in: TVPaths.inputDirs) { exts.contains($0.pathExtension.lowercased()) }
+        var result = ScanResult()
+        var infos: [String: GameInfo] = [:]
+        var metas: [String: [TVContentMeta]] = [:]
+        var parsed = 0
+        for url in files {
+            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            let key = "\(url.path)|\(values?.fileSize ?? -1)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+
+            // Updates and DLC are not games: they go on their game's page
+            if url.pathExtension.lowercased() != "nro" {
+                let meta = metaCache[key] ?? TVContent.meta(of: url)
+                metas[key] = meta
+                if !meta.isEmpty, !meta.contains(where: { $0.type == "Application" }) {
+                    for content in meta {
+                        let base = TVContent.baseId(content.applicationId)
+                        let addon = TVAddon(url: url, titleId: content.titleId, baseTitleId: base, versionNumber: content.versionNumber)
+                        if content.type == "Patch" {
+                            result.updates[base, default: []].append(addon)
+                        } else if content.type == "AddOnContent", !(result.dlcs[base]?.contains { $0.url == url } ?? false) {
+                            result.dlcs[base, default: []].append(addon)
+                        }
+                    }
+                    continue
+                }
+            }
+
+            if let known = infoCache[key] {
+                infos[key] = known
+                result.games.append(known)
+                continue
+            }
+            guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
+            defer { try? handle.close() }
+            let info = Ryujinx.getGameInfo(arg0: handle.fileDescriptor, arg1: url.pathExtension as NSString, path: url)
+            infos[key] = info
+            result.games.append(info)
+            parsed += 1
+        }
+        infoCache = infos
+        metaCache = metas
+        TVLog.write("scan: \(result.games.count) game(s), \(result.updates.values.reduce(0) { $0 + $1.count }) update(s), \(result.dlcs.values.reduce(0) { $0 + $1.count }) DLC file(s), \(parsed) parsed")
+        result.games.sort { $0.titleName.localizedCaseInsensitiveCompare($1.titleName) == .orderedAscending }
+        for id in result.updates.keys { result.updates[id]?.sort { $0.versionNumber > $1.versionNumber } }
+        for id in result.dlcs.keys { result.dlcs[id]?.sort { $0.fileName < $1.fileName } }
+        return result
+    }
+
     private static func scanUnsupported() -> [String] {
         let compressed: Set<String> = ["nsz", "xcz"]
         var result: [String] = []
@@ -258,14 +366,19 @@ final class TVEmulator: ObservableObject {
         if let block = launchBlock() { throw block }
 
         var options = Options(inputPath: game.fileURL.path)
-        TVSettings.shared.apply(to: &options)        // settings screen (TVSettingsView)
+        // The game's own settings when it has them, else the settings screen's
+        let values = TVSettings.shared.effective(for: game.titleId)
+        TVSettings.shared.active = values
+        TVSettings.shared.apply(to: &options, values: values)
+        let ownSettings = TVGameSettings.shared.values(for: game.titleId) != nil
         options.memoryEnt = TVMemory.hasIncreasedLimitEntitlement
         options.resolveMultiplayerLanInterface()
 
         TVControllers.shared.attachAll()
         TVMemory.raiseJetsamLimit("game start")
         startMemoryWatch()
-        TVLog.write("start \(game.titleName) [\(game.titleId)] \(game.fileURL.lastPathComponent); pads: \(TVControllers.shared.summary); available \(TVMemory.availableMB) MB")
+        let update = TVUpdates.selected(game.titleId).map { $0.lastPathComponent } ?? "none"
+        TVLog.write("start \(game.titleName) [\(game.titleId)] \(game.fileURL.lastPathComponent); update \(update), DLC \(TVDlc.enabled(game.titleId).count), \(ownSettings ? "own" : "global") settings, scale \(values.resScale)x; pads: \(TVControllers.shared.summary); available \(TVMemory.availableMB) MB")
 
         threadActive = true
         sessionID += 1
@@ -287,6 +400,12 @@ final class TVEmulator: ObservableObject {
                 self.memoryWatch?.cancel()
                 self.memoryWatch = nil
                 self.lowMemory = false
+                self.amiiboWaiting = false
+                TVSettings.shared.active = nil
+                if TVSettings.shared.values.autoBackup {
+                    let title = game.titleName
+                    DispatchQueue.global(qos: .utility).async { TVBackup.backup(reason: "게임 종료: \(title)") }
+                }
                 self.threadActive = false
                 self.stopStuck = false
                 self.stopRequested = false

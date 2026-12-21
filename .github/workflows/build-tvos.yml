@@ -209,6 +209,14 @@ jobs:
           name: tvos-core
           path: src/Ryujinx.Library/bin/Release/net10.0/tvos-arm64/native
 
+      # amiibo list (Ryujinx's, AmiiboAPI data) bundled as amiibo.json; the app
+      # refreshes it at run time. Not fatal: without it the list is downloaded.
+      - name: amiibo list
+        run: |
+          curl -fsSL --retry 3 --max-time 60 https://raw.githubusercontent.com/Ryubing/Nfc/refs/heads/main/tags.json -o tvos/App/amiibo.json \
+            && python3 -c "import json;d=json.load(open('tvos/App/amiibo.json'));print('amiibo:',len(d['amiibo']))" \
+            || { echo "::warning::amiibo list not bundled"; rm -f tvos/App/amiibo.json; }
+
       - name: Generate project
         run: |
           ./tvos/scripts/prune-optional-deps.sh

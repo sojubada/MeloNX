@@ -200,3 +200,4 @@ dist/
 xcodebuild.log
 dotnet-publish.log
 dist/
+tvos/App/amiibo.json

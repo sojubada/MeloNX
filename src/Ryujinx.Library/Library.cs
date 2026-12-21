@@ -652,6 +652,109 @@ namespace Ryujinx.Library
             return ptr;
         }
 
+        /// What a game file holds, for the tvOS library: base games, updates and DLC
+        /// are told apart by their content meta, so update and DLC files can be offered
+        /// on their game's page instead of showing up as games of their own.
+        /// Returns UTF-8 JSON, freed with free_native_string:
+        /// [{"TitleId":"0100…","ApplicationId":"0100…","Type":"Application|Patch|AddOnContent","Version":"1.2.3","VersionNumber":65536}]
+        [UnmanagedCallersOnly(EntryPoint = "get_content_meta")]
+        public static IntPtr GetContentMeta(IntPtr pathPtr)
+        {
+            string path = Marshal.PtrToStringUTF8(pathPtr);
+            System.Text.StringBuilder json = new("[");
+
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    _virtualFileSystem ??= VirtualFileSystem.CreateInstance();
+
+                    using LibHac.Fs.Fsa.IFileSystem pfs = Ryujinx.HLE.Utilities.PartitionFileSystemUtils.OpenApplicationFileSystem(path, _virtualFileSystem);
+                    bool first = true;
+
+                    foreach (LibHac.Ncm.ContentMetaType type in new[] { LibHac.Ncm.ContentMetaType.Application, LibHac.Ncm.ContentMetaType.Patch, LibHac.Ncm.ContentMetaType.AddOnContent })
+                    {
+                        foreach ((ulong applicationId, ContentMetaData content) in Ryujinx.HLE.Loaders.Processes.Extensions.PartitionFileSystemExtensions.GetContentData(pfs, type, _virtualFileSystem, IntegrityCheckLevel.None))
+                        {
+                            if (!first)
+                            {
+                                json.Append(',');
+                            }
+
+                            first = false;
+                            json.Append($"{{\"TitleId\":\"{content.Id:x16}\",\"ApplicationId\":\"{applicationId:x16}\",\"Type\":\"{type}\",\"Version\":\"{content.Version}\",\"VersionNumber\":{content.Version.Version}}}");
+                        }
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                Logger.Warning?.Print(LogClass.Application, $"Content meta unreadable for {Path.GetFileName(path)}: {exception.GetType().Name} {exception.Message}");
+            }
+
+            json.Append(']');
+
+            return AllocUtf8(json.ToString());
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "free_native_string")]
+        public static void FreeNativeString(IntPtr value)
+        {
+            if (value != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(value);
+            }
+        }
+
+        /// The amiibo reader the running game has opened, or -1 when it is not waiting
+        /// for one. Polled by the tvOS pause menu.
+        [UnmanagedCallersOnly(EntryPoint = "amiibo_searching_device")]
+        public static int AmiiboSearchingDevice()
+        {
+            try
+            {
+                if (_emulationContext?.System != null && _emulationContext.System.SearchingForAmiibo(out int deviceId))
+                {
+                    return deviceId;
+                }
+            }
+            catch (Exception exception)
+            {
+                Logger.Warning?.Print(LogClass.ServiceNfp, $"amiibo state unavailable: {exception.Message}");
+            }
+
+            return -1;
+        }
+
+        /// Places a virtual amiibo (head+tail id, 16 hex digits) on the reader the game
+        /// is waiting on. Its data lives in system/amiibo/<id>.json, kept across scans.
+        [UnmanagedCallersOnly(EntryPoint = "scan_amiibo")]
+        public static int ScanAmiibo(IntPtr amiiboIdPtr, int randomUuid)
+        {
+            string amiiboId = Marshal.PtrToStringUTF8(amiiboIdPtr);
+
+            try
+            {
+                if (string.IsNullOrEmpty(amiiboId) || _emulationContext?.System == null || !_emulationContext.System.SearchingForAmiibo(out int deviceId))
+                {
+                    Logger.Warning?.Print(LogClass.ServiceNfp, "amiibo scan ignored: the game is not waiting for one");
+
+                    return 0;
+                }
+
+                _emulationContext.System.ScanAmiibo(deviceId, amiiboId, randomUuid != 0);
+                Logger.Info?.Print(LogClass.ServiceNfp, $"amiibo {amiiboId} placed on reader {deviceId}");
+
+                return 1;
+            }
+            catch (Exception exception)
+            {
+                Logger.Error?.Print(LogClass.ServiceNfp, $"amiibo scan failed: {exception}");
+
+                return 0;
+            }
+        }
+
         [UnmanagedCallersOnly(EntryPoint = "get_dlc_nca_list")]
         public static unsafe DlcNcaList GetDlcNcaList(nint titleIdPtr, nint pathPtr) 
         {
