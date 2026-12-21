@@ -151,25 +151,11 @@ final class TVEmulator: ObservableObject {
         Ryujinx.reloadKeySet()
         firmwareVersion = Ryujinx.installedFirmwareVersion
 
+        // Kept to two plain calls: Swift 6.3 crashed type-checking this closure
+        // when it did the work inline.
         DispatchQueue.global(qos: .userInitiated).async {
-            let found = Self.scan()
-            let unsupported = Self.scanUnsupported()
-            let zip = TVPaths.firmwareCandidate
-            // A game seen with its update or DLC files for the first time starts
-            // with the newest update and all DLC, as a Switch with them installed.
-            for game in found.games {
-                let id = game.titleId.lowercased()
-                TVUpdates.selectNewestIfUnset(found.updates[id] ?? [], titleId: id)
-                TVDlc.enableAllIfUnset(found.dlcs[id] ?? [], titleId: id)
-            }
-            DispatchQueue.main.async {
-                self.games = found.games
-                self.updates = found.updates
-                self.dlcs = found.dlcs
-                self.unsupportedGames = unsupported
-                self.firmwareZip = zip
-                self.loading = false
-            }
+            let found = Self.scanLibrary()
+            DispatchQueue.main.async { self.show(found) }
         }
     }
 
@@ -209,10 +195,36 @@ final class TVEmulator: ObservableObject {
     nonisolated(unsafe) private static var infoCache: [String: GameInfo] = [:]
     nonisolated(unsafe) private static var metaCache: [String: [TVContentMeta]] = [:]
 
-    private struct ScanResult {
+    struct ScanResult {
         var games: [GameInfo] = []
         var updates: [String: [TVAddon]] = [:]
         var dlcs: [String: [TVAddon]] = [:]
+        var unsupported: [String] = []
+        var firmwareZip: URL?
+    }
+
+    /// Everything the library shows, gathered off the main thread.
+    private static func scanLibrary() -> ScanResult {
+        var found = scan()
+        found.unsupported = scanUnsupported()
+        found.firmwareZip = TVPaths.firmwareCandidate
+        // A game seen with its update or DLC files for the first time starts with
+        // the newest update and all DLC, as a Switch with them installed.
+        for game in found.games {
+            let id = game.titleId.lowercased()
+            TVUpdates.selectNewestIfUnset(found.updates[id] ?? [], titleId: id)
+            TVDlc.enableAllIfUnset(found.dlcs[id] ?? [], titleId: id)
+        }
+        return found
+    }
+
+    private func show(_ found: ScanResult) {
+        games = found.games
+        updates = found.updates
+        dlcs = found.dlcs
+        unsupportedGames = found.unsupported
+        firmwareZip = found.firmwareZip
+        loading = false
     }
 
     private static func scan() -> ScanResult {
