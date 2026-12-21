@@ -159,8 +159,6 @@ final class TVEmulator: ObservableObject {
         }
     }
 
-    /// Game files in roms/ (or anywhere else in the input folders). Only container formats:
-    /// loose .nca files also exist inside the emulator's own bis/ folder.
     /// Game files the core cannot open, so they do not just silently go missing:
     /// compressed dumps (.nsz/.xcz) and split dumps (a folder named *.nsp/*.xci
     /// holding 00, 01, ... parts, as made for FAT32 cards).
@@ -227,6 +225,8 @@ final class TVEmulator: ObservableObject {
         loading = false
     }
 
+    /// Game files in roms/ (or anywhere else in the input folders). Only container formats:
+    /// loose .nca files also exist inside the emulator's own bis/ folder.
     private static func scan() -> ScanResult {
         let exts: Set<String> = ["nsp", "xci", "nro"]
         let files = TVPaths.find(in: TVPaths.inputDirs) { exts.contains($0.pathExtension.lowercased()) }
@@ -275,62 +275,6 @@ final class TVEmulator: ObservableObject {
         for id in result.updates.keys { result.updates[id]?.sort { $0.versionNumber > $1.versionNumber } }
         for id in result.dlcs.keys { result.dlcs[id]?.sort { $0.fileName < $1.fileName } }
         return result
-    }
-
-    private static func scanUnsupported() -> [String] {
-        let compressed: Set<String> = ["nsz", "xcz"]
-        var result: [String] = []
-        for dir in TVPaths.inputDirs {
-            guard let e = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isDirectoryKey],
-                                                         options: [.skipsHiddenFiles]) else { continue }
-            for case let url as URL in e {
-                let ext = url.pathExtension.lowercased()
-                let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-                if isDir {
-                    if ["nsp", "xci"].contains(ext) {
-                        result.append("\(url.lastPathComponent) — 분할 덤프 폴더(00, 01…): 하나의 파일로 합쳐야 합니다")
-                        e.skipDescendants()
-                    } else if ["bis", "sdcard", "system", "Logs", "swap", "games", "mods"].contains(url.lastPathComponent) {
-                        e.skipDescendants()
-                    }
-                } else if compressed.contains(ext) {
-                    result.append("\(url.lastPathComponent) — 압축 형식(.\(ext)): .\(ext == "nsz" ? "nsp" : "xci")로 풀어야 합니다")
-                }
-            }
-        }
-        if !result.isEmpty { DiagLog.warn(.storage, "unsupported game files", detail: result.joined(separator: "; ")) }
-        return result
-    }
-
-    /// Parsed game info by path + size + modification time: getGameInfo opens and
-    /// decrypts each file through the core, and the library refreshes on every
-    /// return to the app. Touched only from scan(), on one background queue at a time.
-    nonisolated(unsafe) private static var infoCache: [String: GameInfo] = [:]
-
-    private static func scan() -> [GameInfo] {
-        let exts: Set<String> = ["nsp", "xci", "nro"]
-        let files = TVPaths.find(in: TVPaths.inputDirs) { exts.contains($0.pathExtension.lowercased()) }
-        var result: [GameInfo] = []
-        var cache: [String: GameInfo] = [:]
-        var parsed = 0
-        for url in files {
-            let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            let key = "\(url.path)|\(values?.fileSize ?? -1)|\(values?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
-            if let known = infoCache[key] {
-                cache[key] = known
-                result.append(known)
-                continue
-            }
-            guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
-            defer { try? handle.close() }
-            let info = Ryujinx.getGameInfo(arg0: handle.fileDescriptor, arg1: url.pathExtension as NSString, path: url)
-            cache[key] = info
-            result.append(info)
-            parsed += 1
-        }
-        infoCache = cache
-        TVLog.write("scan: \(result.count) game(s), \(parsed) parsed")
-        return result.sorted { $0.titleName.localizedCaseInsensitiveCompare($1.titleName) == .orderedAscending }
     }
 
     // MARK: Firmware
