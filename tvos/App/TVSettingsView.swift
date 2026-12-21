@@ -199,9 +199,9 @@ struct TVButtonTestView: View {
 
     private func install() {
         for pad in controllers.gamepads {
-            guard let gamepad = pad.nativeController.extendedGamepad else { continue }
+            guard let gamepad = pad.nativeController?.extendedGamepad else { continue }
             let name = pad.name
-            gamepad.valueChangedHandler = { gamepad, element in
+            gamepad.valueChangedHandler = { (gamepad: GCExtendedGamepad, element: GCControllerElement) in
                 guard let button = element as? GCControllerButtonInput, button.isPressed else { return }
                 let physical: (String, PhysicalInput)?
                 switch button {
@@ -231,7 +231,7 @@ struct TVButtonTestView: View {
 
     private func remove() {
         for pad in controllers.gamepads {
-            pad.nativeController.extendedGamepad?.valueChangedHandler = nil
+            pad.nativeController?.extendedGamepad?.valueChangedHandler = nil
         }
     }
 
