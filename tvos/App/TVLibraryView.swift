@@ -160,7 +160,7 @@ struct TVLibraryView: View {
                     Label("JIT 켜기 (TrollStore)", systemImage: "bolt.fill")
                 }
                 .buttonStyle(TVGlassRowStyle())
-                .frame(width: 420)
+                .frame(width: 520)
             }
             if let firmware = emulator.firmwareZip,
                emulator.firmwareVersion.isEmpty || installingFirmware || !FirmwareRecord.isInstalled(firmware) {
@@ -373,7 +373,7 @@ struct TVGameDetailView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(title).font(.title.bold()).lineLimit(3).minimumScaleFactor(0.7)
                 if !game.developer.isEmpty {
-                    Text(game.developer).font(.title3).foregroundColor(.white.opacity(0.7))
+                    Text(game.developer).font(.title3).lineLimit(1).minimumScaleFactor(0.7).foregroundColor(.white.opacity(0.7))
                 }
                 Text(versionLine).font(.callout).foregroundColor(.white.opacity(0.6))
             }
@@ -390,8 +390,14 @@ struct TVGameDetailView: View {
         .frame(width: 460, alignment: .leading)
     }
 
+    /// By path: a URL found by the folder scan and one rebuilt from updates.json
+    /// name the same file but are not equal, so no update ever showed as chosen.
+    private func isSelected(_ update: TVAddon) -> Bool {
+        selectedUpdate?.standardizedFileURL.path == update.url.standardizedFileURL.path
+    }
+
     private var versionLine: String {
-        if let selected = updates.first(where: { $0.url == selectedUpdate }) {
+        if let selected = updates.first(where: isSelected) {
             return "업데이트 적용 · \(selected.versionText)"
         }
         return game.version.isEmpty ? "기본 버전" : "기본 버전 · v\(game.version)"
@@ -404,7 +410,7 @@ struct TVGameDetailView: View {
                        footer: updates.isEmpty ? "업데이트 .nsp 파일을 게임 폴더(\(TVPaths.roms.lastPathComponent))에 넣고 새로고침하면 여기에 나타납니다." : "게임을 시작할 때 적용됩니다.") {
             choiceRow("기본 버전 (업데이트 없음)", selected: selectedUpdate == nil) { selectUpdate(nil) }
             ForEach(updates) { update in
-                choiceRow("\(update.versionText) · \(update.fileName)", selected: selectedUpdate == update.url) { selectUpdate(update) }
+                choiceRow("\(update.versionText) · \(update.fileName)", selected: isSelected(update)) { selectUpdate(update) }
             }
         }
     }
