@@ -38,9 +38,12 @@ struct TVAmbientBackdrop: View {
             LinearGradient(colors: [Color(red: 0.05, green: 0.07, blue: 0.16), Color(red: 0.14, green: 0.05, blue: 0.20)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
+                // As an overlay, clipped: a filling image reports its own size (a square
+                // icon = 1920×1920 on a 1080p screen), which made every ZStack holding
+                // this backdrop taller than the screen and pushed its page 420 pt up.
+                Color.clear
+                    .overlay(Image(uiImage: image).resizable().aspectRatio(contentMode: .fill))
+                    .clipped()
                     .blur(radius: 90)
                     .saturation(1.4)
                     .opacity(0.75)

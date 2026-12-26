@@ -319,23 +319,32 @@ struct TVGameDetailView: View {
     var body: some View {
         ZStack {
             TVAmbientBackdrop(image: TVIconCache.icon(for: game))
-            ScrollView {
-                HStack(alignment: .top, spacing: 70) {
-                    summary
+            // The cover and Play stay put; only the sections scroll. Each side is a
+            // focus section: Play sits lower than the first row on the right, so
+            // without them left/right found nothing and focus never left Play.
+            HStack(alignment: .top, spacing: 40) {
+                summary
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .focusSection()
+                ScrollView {
                     VStack(alignment: .leading, spacing: 40) {
                         updateSection
                         dlcSection
                         modSection
                         cheatSection
+                        infoSection         // not focusable, so not last: the page could not scroll to it
                         settingsSection
-                        infoSection
                     }
-                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 30)   // room for the focused row's scale and shadow
+                    .padding(.vertical, 60)
                 }
-                .padding(.horizontal, 90)
-                .padding(.vertical, 60)
+                .focusSection()
             }
+            .padding(.leading, 90)
+            .padding(.trailing, 60)
+            .ignoresSafeArea()
         }
+        .toolbar(.hidden, for: .tabBar)
         .onAppear {
             reload()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { playFocused = true }
@@ -362,7 +371,7 @@ struct TVGameDetailView: View {
             .shadow(color: .black.opacity(0.5), radius: 40, y: 20)
 
             VStack(alignment: .leading, spacing: 8) {
-                Text(title).font(.title.bold()).lineLimit(3)
+                Text(title).font(.title.bold()).lineLimit(3).minimumScaleFactor(0.7)
                 if !game.developer.isEmpty {
                     Text(game.developer).font(.title3).foregroundColor(.white.opacity(0.7))
                 }
@@ -377,6 +386,7 @@ struct TVGameDetailView: View {
             .buttonStyle(TVGlassProminentStyle())
             .focused($playFocused)
         }
+        .padding(.top, 60)
         .frame(width: 460, alignment: .leading)
     }
 
